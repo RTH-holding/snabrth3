@@ -113,6 +113,87 @@ class StrategySelector:
                 (strategy_id,),
             )
 
+    def seed_default_strategies(self) -> int:
+        """Создать дефолтные стратегии для основных категорий."""
+        strategies = [
+            {
+                "product_category": "inorganic_salts",
+                "name": "inorganic_balanced",
+                "config": {
+                    "min_offers": 5, "max_offers": 15,
+                    "priority_sources": ["alibaba.com", "1688.com", "made-in-china.com"],
+                    "include_chemical_portals": True,
+                    "include_benchmarks": True,
+                    "search_depth": "standard",
+                    "price_freshness_days": 90,
+                    "prefer_manufacturers": True,
+                },
+            },
+            {
+                "product_category": "organic_acids",
+                "name": "organic_acids_deep",
+                "config": {
+                    "min_offers": 5, "max_offers": 10,
+                    "priority_sources": ["alibaba.com", "chemnet.com", "lookchem.com"],
+                    "include_chemical_portals": True,
+                    "include_benchmarks": True,
+                    "search_depth": "deep",
+                    "price_freshness_days": 60,
+                    "prefer_manufacturers": True,
+                },
+            },
+            {
+                "product_category": "polymers",
+                "name": "polymers_standard",
+                "config": {
+                    "min_offers": 3, "max_offers": 10,
+                    "priority_sources": ["alibaba.com", "1688.com"],
+                    "include_chemical_portals": True,
+                    "include_benchmarks": True,
+                    "search_depth": "standard",
+                    "price_freshness_days": 60,
+                    "prefer_manufacturers": True,
+                },
+            },
+            {
+                "product_category": "food_additives",
+                "name": "food_grade_strict",
+                "config": {
+                    "min_offers": 5, "max_offers": 12,
+                    "priority_sources": ["alibaba.com", "made-in-china.com"],
+                    "include_chemical_portals": True,
+                    "include_benchmarks": True,
+                    "search_depth": "deep",
+                    "price_freshness_days": 45,
+                    "prefer_manufacturers": True,
+                    "require_certifications": ["ISO22000", "HACCP", "HALAL"],
+                },
+            },
+            {
+                "product_category": "default",
+                "name": "default_balanced",
+                "config": {
+                    "min_offers": 5, "max_offers": 15,
+                    "priority_sources": ["alibaba.com", "1688.com", "made-in-china.com"],
+                    "include_chemical_portals": True,
+                    "include_benchmarks": True,
+                    "search_depth": "standard",
+                    "price_freshness_days": 90,
+                    "prefer_manufacturers": True,
+                },
+            },
+        ]
+        created = 0
+        for s in strategies:
+            existing = self.db.conn.execute(
+                "SELECT id FROM search_strategies WHERE product_category = ? AND strategy_name = ? AND is_active = 1",
+                (s["product_category"], s["name"]),
+            ).fetchone()
+            if not existing:
+                self.create_strategy(s["product_category"], s["name"], s["config"])
+                created += 1
+        return created
+
     def _increment_times_used(self, strategy_id: int):
         with self.db.transaction() as conn:
             conn.execute(
