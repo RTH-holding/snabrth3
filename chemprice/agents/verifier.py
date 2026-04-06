@@ -22,7 +22,21 @@ class VerifierAgent(BaseAgent):
         if normalized_profile:
             prompt += f"## Normalized Product Profile\n{json.dumps(normalized_profile, ensure_ascii=False)}\n\n"
         if historical_offers:
-            prompt += f"## Historical Offers\n{json.dumps(historical_offers, ensure_ascii=False)}\n\n"
+            prompt += f"## Historical Offers (from previous searches)\n{json.dumps(historical_offers[:10], ensure_ascii=False)}\n\n"
+
+        # Добавить типичный ценовой диапазон если есть в БД
+        if self.db:
+            cas = normalized_profile.get("cas_number")
+            if cas:
+                product = self.db.get_product_by_cas(cas)
+                if product and product.get("typical_price_range_low"):
+                    prompt += f"## Typical Price Range (from database)\n"
+                    prompt += f"Low: ${product['typical_price_range_low']}/ton, High: ${product['typical_price_range_high']}/ton\n\n"
+
+                benchmarks = self.db.get_benchmarks_by_cas(cas, limit=5)
+                if benchmarks:
+                    prompt += f"## Historical Benchmarks\n{json.dumps(benchmarks, ensure_ascii=False)}\n\n"
+
         prompt += "Respond with valid JSON only."
         return prompt
 

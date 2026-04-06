@@ -295,5 +295,153 @@ class Database:
             if not self.get_source_by_domain(domain):
                 self.add_source(domain=domain, source_type=stype)
 
+    # --- Products search ---
+    def search_products(self, keyword: str) -> list[dict]:
+        """Поиск продуктов по ключевому слову (в canonical_name, synonyms, CAS)."""
+        pattern = f"%{keyword}%"
+        rows = self.conn.execute(
+            """SELECT * FROM products
+               WHERE canonical_name LIKE ? COLLATE NOCASE
+                  OR synonyms_en LIKE ? COLLATE NOCASE
+                  OR synonyms_cn LIKE ?
+                  OR cas_number LIKE ?
+                  OR name_cn LIKE ?
+                  OR name_ru LIKE ? COLLATE NOCASE""",
+            (pattern, pattern, pattern, pattern, pattern, pattern),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_all_products(self) -> list[dict]:
+        """Все продукты."""
+        rows = self.conn.execute("SELECT * FROM products ORDER BY canonical_name").fetchall()
+        return [dict(r) for r in rows]
+
+    # --- Suppliers extended ---
+    def get_suppliers_by_category(self, category: str) -> list[dict]:
+        """Поставщики по специализации."""
+        pattern = f"%{category}%"
+        rows = self.conn.execute(
+            "SELECT * FROM suppliers WHERE specialization LIKE ? COLLATE NOCASE ORDER BY trust_score DESC",
+            (pattern,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_top_suppliers(self, limit: int = 20) -> list[dict]:
+        """Топ поставщики по trust_score."""
+        rows = self.conn.execute(
+            "SELECT * FROM suppliers ORDER BY trust_score DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def update_supplier_trust(self, supplier_id: int, trust_score: float):
+        """Обновить trust_score поставщика."""
+        with self.transaction() as conn:
+            conn.execute(
+                "UPDATE suppliers SET trust_score = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+                (trust_score, supplier_id),
+            )
+
+    # --- Offers extended ---
+    def get_offers_by_cas(self, cas_number: str, limit: int = 50) -> list[dict]:
+        """Получить исторические офферы по CAS."""
+        rows = self.conn.execute(
+            """SELECT o.*, s.name_en as supplier_name, s.supplier_type
+               FROM offers o
+               LEFT JOIN suppliers s ON o.supplier_id = s.id
+               WHERE o.request_id IN (SELECT id FROM search_requests WHERE cas_number = ?)
+               ORDER BY o.found_at DESC LIMIT ?""",
+            (cas_number, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_recent_offers(self, days: int = 30, limit: int = 100) -> list[dict]:
+        """Недавние офферы."""
+        rows = self.conn.execute(
+            """SELECT o.*, s.name_en as supplier_name
+               FROM offers o
+               LEFT JOIN suppliers s ON o.supplier_id = s.id
+               WHERE o.found_at >= datetime('now', ? || ' days')
+               ORDER BY o.found_at DESC LIMIT ?""",
+            (f"-{days}", limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    # --- Benchmarks extended ---
+    def get_benchmarks_by_cas(self, cas_number: str, limit: int = 20) -> list[dict]:
+        """Исторические бенчмарки по CAS."""
+        rows = self.conn.execute(
+            "SELECT * FROM market_benchmarks WHERE cas_number = ? ORDER BY found_at DESC LIMIT ?",
+            (cas_number, limit),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_latest_benchmark(self, cas_number: str) -> dict | None:
+        """Последний бенчмарк по CAS."""
+        return self._get_one(
+            "market_benchmarks",
+            "cas_number = ? ORDER BY found_at DESC LIMIT 1",
+            (cas_number,),
+        )
+
+    # --- Feedback extended ---
+    def get_feedback_by_request(self, request_id: int) -> list[dict]:
+        """Фидбек по запросу."""
+        return self._get_many("feedback", "request_id = ?", (request_id,))
+
+    def get_avg_feedback_scores(self, limit_days: int = 90) -> dict:
+        """Средние оценки feedback за последние N дней."""
+        row = self.conn.execute(
+            """SELECT
+                AVG(product_accuracy) as avg_product,
+                AVG(price_accuracy) as avg_price,
+                AVG(supplier_quality) as avg_supplier,
+                AVG(document_quality) as avg_document,
+                AVG(commercial_usefulness) as avg_usefulness,
+                AVG(overall_score) as avg_overall,
+                COUNT(*) as total
+               FROM feedback
+               WHERE rated_at >= datetime('now', ? || ' days')""",
+            (f"-{limit_days}",),
+        ).fetchone()
+        return dict(row) if row else {}
+
+    # --- Search requests extended ---
+    def get_search_request(self, request_id: int) -> dict | None:
+        """Получить запрос по ID."""
+        return self._get_one("search_requests", "id = ?", (request_id,))
+
+    def get_recent_requests(self, limit: int = 20) -> list[dict]:
+        """Недавние запросы."""
+        rows = self.conn.execute(
+            "SELECT * FROM search_requests ORDER BY created_at DESC LIMIT ?", (limit,)
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    def get_requests_by_product(self, product_name: str) -> list[dict]:
+        """Запросы по продукту."""
+        pattern = f"%{product_name}%"
+        rows = self.conn.execute(
+            "SELECT * FROM search_requests WHERE product_name LIKE ? COLLATE NOCASE ORDER BY created_at DESC",
+            (pattern,),
+        ).fetchall()
+        return [dict(r) for r in rows]
+
+    # --- Agent Runs ---
+    def get_agent_runs_by_request(self, request_id: int) -> list[dict]:
+        """Логи агентов по запросу."""
+        return self._get_many("agent_runs", "request_id = ?", (request_id,))
+
+    # --- Statistics ---
+    def get_stats(self) -> dict:
+        """Общая статистика."""
+        stats = {}
+        for table in ["products", "suppliers", "offers", "search_requests", "feedback"]:
+            row = self.conn.execute(f"SELECT COUNT(*) as cnt FROM {table}").fetchone()
+            stats[f"total_{table}"] = row["cnt"]
+        # Avg feedback
+        row = self.conn.execute("SELECT AVG(overall_score) as avg FROM feedback").fetchone()
+        stats["avg_feedback"] = round(row["avg"], 2) if row and row["avg"] else None
+        return stats
+
     def close(self):
         self.conn.close()
